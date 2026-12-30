@@ -7,7 +7,8 @@
             muted
             :style="webcamStyle"
             class="webcamImage"
-            @loadedmetadata="onLoadedMetadata" />
+            @loadedmetadata="onVideoDimensionsChange"
+            @resize="onVideoDimensionsChange" />
     </div>
 </template>
 
@@ -27,6 +28,7 @@ const video = ref<HTMLVideoElement | null>(null)
 const aspectRatio = ref<number | null>(null)
 const isVisible = ref(true)
 let hlsInstance: Hls | null = null
+let playbackRequestId = 0
 
 const url = computed(() => convertUrl(props.camSettings?.stream_url, props.printerUrl))
 
@@ -49,12 +51,14 @@ onMounted(() => {
     play()
 })
 
-function onLoadedMetadata() {
+function onVideoDimensionsChange() {
     aspectRatio.value = updateAspectRatioFromVideo(video.value)
 }
 
 function play() {
     if (!video.value) return
+
+    const requestId = ++playbackRequestId
 
     if (Hls.isSupported()) {
         hlsInstance?.destroy()
@@ -73,16 +77,22 @@ function play() {
             video.value?.play()
         })
     } else if (video.value.canPlayType('application/vnd.apple.mpegurl')) {
-        fetch(url.value).then(() => {
-            if (video.value) {
-                video.value.src = url.value
-                video.value.play()
-            }
-        })
+        // the fetch only orders the request; load errors are reported by the video element itself,
+        // so start the native playback whether the pre-fetch succeeds or fails (Safari/iOS)
+        const startNativePlayback = () => {
+            // ignore requests superseded by a newer play() or by destroying the component
+            if (requestId !== playbackRequestId || !video.value) return
+
+            video.value.src = url.value
+            video.value.play()
+        }
+        fetch(url.value).then(startNativePlayback, startNativePlayback)
     }
 }
 
 onBeforeUnmount(() => {
+    playbackRequestId++
     hlsInstance?.destroy()
+    hlsInstance = null
 })
 </script>

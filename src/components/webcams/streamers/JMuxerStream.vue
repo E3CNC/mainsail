@@ -1,6 +1,12 @@
 <template>
     <div class="webcamBackground" :style="wrapperStyle">
-        <video ref="video" autoplay :style="webcamStyle" class="webcamImage" @loadedmetadata="onLoadedMetadata" />
+        <video
+            ref="video"
+            autoplay
+            :style="webcamStyle"
+            class="webcamImage"
+            @loadedmetadata="onVideoDimensionsChange"
+            @resize="onVideoDimensionsChange" />
         <v-row v-if="status !== 'connected'">
             <v-col class="_webcam_jmuxer_output text-center d-flex flex-column justify-center align-center">
                 <v-progress-circular v-if="status === 'connecting'" indeterminate color="primary" class="mb-3" />
@@ -24,6 +30,7 @@ const { convertUrl, getWrapperStyle, generateTransform, updateAspectRatioFromVid
 
 const video = ref<HTMLVideoElement | null>(null)
 let jmuxer: JMuxer | null = null
+let ws: WebSocket | null = null
 const status = ref('connecting')
 const aspectRatio = ref<number | null>(null)
 
@@ -46,7 +53,7 @@ onMounted(() => {
 
 function play() {
     status.value = 'connecting'
-    jmuxer?.destroy()
+    stop()
 
     if (!url.value.startsWith('ws://') && !url.value.startsWith('wss://')) {
         console.error('jmuxer error: only websocket streams supported (ws://.. or wss://..)')
@@ -71,22 +78,35 @@ function play() {
         },
     })
 
-    const ws = new WebSocket(url.value)
-    ws.binaryType = 'arraybuffer'
-    ws.addEventListener('message', (event) => {
+    const socket = new WebSocket(url.value)
+    ws = socket
+    socket.binaryType = 'arraybuffer'
+    socket.addEventListener('message', (event) => {
+        if (ws !== socket) return
+
         jmuxer?.feed({
             video: new Uint8Array(event.data),
         })
     })
 
-    ws.addEventListener('error', () => {
+    socket.addEventListener('error', () => {
+        // ignore errors of an already replaced socket (e.g. closed while still connecting)
+        if (ws !== socket) return
+
         status.value = 'error'
         console.log('jmuxer ws error')
     })
 }
 
-onBeforeUnmount(() => {
+function stop() {
+    ws?.close()
+    ws = null
     jmuxer?.destroy()
+    jmuxer = null
+}
+
+onBeforeUnmount(() => {
+    stop()
 })
 
 watch(
@@ -97,7 +117,7 @@ watch(
     { deep: true }
 )
 
-function onLoadedMetadata() {
+function onVideoDimensionsChange() {
     aspectRatio.value = updateAspectRatioFromVideo(video.value)
 }
 </script>
