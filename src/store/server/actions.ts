@@ -235,7 +235,18 @@ export const actions: ActionTree<ServerState, RootState> = {
         dispatch('stopKlippyConnectedInterval')
         commit('setKlippyConnected')
         dispatch('printer/initGcodes', null, { root: true })
-        dispatch('checkKlippyState', { state: payload.klippy_state, state_message: null })
+
+        // Moonraker can report Klippy as connected (with state 'ready') before it has
+        // registered the Klippy endpoints. Trusting that state here would init the
+        // printer against endpoints that answer 'Method not found' (-32601) and stall
+        // the initialization, so verify the state with printer.info instead: its
+        // response drives checkKlippyState, a -32601 response is only logged by the
+        // socket client and the state interval keeps polling until the endpoints
+        // are registered.
+        commit('setKlippyState', payload.klippy_state)
+        commit('setKlippyMessage', null)
+        dispatch('startKlippyStateInterval')
+        getSocket().emit('printer.info', {}, { action: 'server/checkKlippyState' })
     },
 
     startKlippyStateInterval({ commit, state }: ActionContext<ServerState, RootState>) {

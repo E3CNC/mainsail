@@ -151,6 +151,17 @@ describe('server/actions', () => {
         expect(c.dispatch).toHaveBeenCalledWith('printer/initGcodes', null, { root: true })
     })
 
+    it('checkKlippyConnected verifies the state via printer.info before printer init', () => {
+        const c = ctx()
+        actions.checkKlippyConnected(c as never, { klippy_connected: true, klippy_state: 'ready' })
+        expect(c.commit).toHaveBeenCalledWith('setKlippyState', 'ready')
+        expect(c.dispatch).toHaveBeenCalledWith('startKlippyStateInterval')
+        expect(mocks.emit).toHaveBeenCalledWith('printer.info', {}, { action: 'server/checkKlippyState' })
+        // printer init is driven by the printer.info response (checkKlippyState), not by server.info
+        expect(c.dispatch).not.toHaveBeenCalledWith('checkKlippyState', expect.anything())
+        expect(c.dispatch).not.toHaveBeenCalledWith('printer/init', null, { root: true })
+    })
+
     it('checkKlippyState polls until ready, then inits the printer', () => {
         const c = ctx()
         actions.checkKlippyState(c as never, { state: 'startup', state_message: null })
