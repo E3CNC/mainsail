@@ -8,7 +8,8 @@
             autoplay
             playsinline
             muted
-            @loadedmetadata="onLoadedMetadata" />
+            @loadedmetadata="onVideoDimensionsChange"
+            @resize="onVideoDimensionsChange" />
         <v-row v-if="status !== 'connected'">
             <v-col class="_webcam_webrtc_output text-center d-flex flex-column justify-center align-center">
                 <v-progress-circular v-if="status === 'connecting'" indeterminate color="primary" class="mb-3" />
@@ -49,8 +50,11 @@ let pc: RTCPeerConnection | null = null
 let restartTimeout: ReturnType<typeof setTimeout> | null = null
 const status = ref('connecting')
 let eTag: string | null = null
-let sessionUuid: string | null = null
+let sessionUrl: string | null = null
 let queuedCandidates: RTCIceCandidate[] = []
+// incremented on every terminate, so pending async steps of an old connection attempt can detect that they are stale
+let connectionId = 0
+let isDestroyed = false
 const offerData: OfferData = { iceUfrag: '', icePwd: '', medias: [] }
 const RESTART_PAUSE = 2000
 const aspectRatio = ref<number | null>(null)
@@ -87,7 +91,7 @@ watch(
     expanded,
     (newExpanded) => {
         if (!newExpanded) {
-            terminate()
+            stop()
             return
         }
         start()
@@ -174,68 +178,89 @@ function generateSdpFragment(offerData: OfferData, candidates: RTCIceCandidate[]
 }
 
 async function start() {
-    if (restartTimeout !== null) {
-        clearTimeout(restartTimeout)
-        restartTimeout = null
-    }
+    clearRestartTimeout()
+    terminate()
+    if (isDestroyed || !expanded.value) return
 
-    if (url.value === null) {
-        log('invalid url')
-        scheduleRestart()
-        return
-    }
+    const currentConnectionId = connectionId
+    const currentUrl = url.value
 
-    log('requesting ICE servers from ' + url.value)
+    log('requesting ICE servers from ' + currentUrl)
 
     try {
-        const res = await fetch(url.value, { method: 'OPTIONS' })
+        const res = await fetch(currentUrl, { method: 'OPTIONS' })
+        if (currentConnectionId !== connectionId) return
+
         if (res.status !== 204) {
             log('error: Received bad status code:', res.status)
             scheduleRestart()
             return
         }
 
-        await onIceServers(res)
-    } catch {
-        log('error: Cannot connect to backend')
+        await onIceServers(res, currentUrl, currentConnectionId)
+    } catch (err: unknown) {
+        if (currentConnectionId !== connectionId) return
+
+        const message = err instanceof Error ? err.message : String(err ?? 'unknown error')
+        log('error: ' + message)
         scheduleRestart()
     }
 }
 
-async function onIceServers(res: Response) {
+async function onIceServers(res: Response, currentUrl: string, currentConnectionId: number) {
     const iceServers = linkToIceServers(res.headers.get('Link'))
     log('ice servers:', iceServers)
 
-    pc = new RTCPeerConnection({
+    const newPc = new RTCPeerConnection({
         iceServers,
         sdpSemantics: 'unified-plan',
     } as RTCConfiguration & { sdpSemantics?: string })
+    pc = newPc
 
     const direction = 'sendrecv'
-    pc.addTransceiver('video', { direction })
-    pc.addTransceiver('audio', { direction })
+    newPc.addTransceiver('video', { direction })
+    newPc.addTransceiver('audio', { direction })
 
-    pc.onicecandidate = (evt: RTCPeerConnectionIceEvent) => onLocalCandidate(evt)
-    pc.oniceconnectionstatechange = () => onConnectionState()
+    newPc.onicecandidate = (evt: RTCPeerConnectionIceEvent) => onLocalCandidate(evt, currentConnectionId)
+    newPc.oniceconnectionstatechange = () => onConnectionState(newPc)
 
-    pc.ontrack = (evt) => {
+    newPc.ontrack = (evt) => {
+        if (pc !== newPc) return
+
         log('new track:', evt.track.kind)
         if (video.value) {
             video.value.srcObject = evt.streams[0]
         }
     }
 
-    const offer = await pc.createOffer()
-    await onLocalOffer(offer)
+    const offer = await newPc.createOffer()
+    if (currentConnectionId !== connectionId) return
+
+    await onLocalOffer(newPc, offer, currentUrl, currentConnectionId)
 }
 
-async function onLocalOffer(offer: RTCSessionDescriptionInit) {
+async function onLocalOffer(
+    currentPc: RTCPeerConnection,
+    offer: RTCSessionDescriptionInit,
+    currentUrl: string,
+    currentConnectionId: number
+) {
     try {
-        const res = await fetch(url.value ?? '', {
+        const res = await fetch(currentUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/sdp' },
             body: offer.sdp,
         })
+
+        const location = res.headers.get('Location') ?? ''
+        const newSessionUrl =
+            location !== '' ? `${currentUrl}/${location.substring(location.lastIndexOf('/') + 1)}` : null
+
+        // this connection attempt is outdated, remove the session which was just created on the server
+        if (currentConnectionId !== connectionId) {
+            if (res.status === 201 && newSessionUrl !== null) deleteSession(newSessionUrl)
+            return
+        }
 
         if (res.status !== 201) {
             log('error: Received bad status code:', res.status)
@@ -243,55 +268,65 @@ async function onLocalOffer(offer: RTCSessionDescriptionInit) {
             return
         }
 
-        Object.assign(offerData, parseOffer(offer.sdp ?? ''))
-        pc?.setLocalDescription(offer)
-
+        sessionUrl = newSessionUrl
         eTag = res.headers.get('ETag')
-        const location = res.headers.get('Location') ?? ''
-        sessionUuid = location?.substring(location.lastIndexOf('/') + 1) ?? null
 
         // fallback for MediaMTX v1.0.x with broken ETag header
         if (res.headers.has('E-Tag')) eTag = res.headers.get('E-Tag')
 
+        Object.assign(offerData, parseOffer(offer.sdp ?? ''))
+        await currentPc.setLocalDescription(offer)
+        if (currentConnectionId !== connectionId) return
+
         const sdp = await res.text()
-        onRemoteAnswer(new RTCSessionDescription({ type: 'answer', sdp }))
+        if (currentConnectionId !== connectionId) return
+
+        await onRemoteAnswer(currentPc, new RTCSessionDescription({ type: 'answer', sdp }), currentConnectionId)
     } catch (err: unknown) {
+        if (currentConnectionId !== connectionId) return
+
         const message = err instanceof Error ? err.message : String(err ?? 'unknown error')
         log(message)
         scheduleRestart()
     }
 }
 
-function onRemoteAnswer(answer: RTCSessionDescription) {
+async function onRemoteAnswer(
+    currentPc: RTCPeerConnection,
+    answer: RTCSessionDescription,
+    currentConnectionId: number
+) {
     if (restartTimeout !== null) return
 
     try {
-        pc?.setRemoteDescription(answer)
+        await currentPc.setRemoteDescription(answer)
     } catch (err: unknown) {
+        if (currentConnectionId !== connectionId) return
+
         const message = err instanceof Error ? err.message : String(err)
         log(message)
         scheduleRestart()
+        return
     }
 
+    if (currentConnectionId !== connectionId) return
+
     if (queuedCandidates.length !== 0) {
-        sendLocalCandidates(queuedCandidates)
+        sendLocalCandidates(queuedCandidates, currentConnectionId)
         queuedCandidates = []
     }
 }
 
-function onConnectionState() {
-    if (restartTimeout !== null) return
+function onConnectionState(currentPc: RTCPeerConnection) {
+    if (pc !== currentPc || restartTimeout !== null) return
 
-    status.value = pc?.iceConnectionState ?? ''
+    status.value = currentPc.iceConnectionState ?? ''
     log('peer connection state:', status.value)
 
-    switch (status.value) {
-        case 'disconnected':
-            scheduleRestart()
-    }
+    if (['disconnected', 'failed'].includes(status.value)) scheduleRestart()
 }
 
-function onLocalCandidate(evt: RTCPeerConnectionIceEvent) {
+function onLocalCandidate(evt: RTCPeerConnectionIceEvent, currentConnectionId: number) {
     if (restartTimeout !== null) return
 
     if (evt.candidate !== null) {
@@ -300,18 +335,18 @@ function onLocalCandidate(evt: RTCPeerConnectionIceEvent) {
             return
         }
 
-        sendLocalCandidates([evt.candidate])
+        sendLocalCandidates([evt.candidate], currentConnectionId)
     }
 }
 
-async function sendLocalCandidates(candidates: RTCIceCandidate[]) {
-    if (sessionUuid === null) {
-        log('Session-UUID is null')
+async function sendLocalCandidates(candidates: RTCIceCandidate[], currentConnectionId: number) {
+    if (sessionUrl === null) {
+        log('Session-URL is null')
         scheduleRestart()
         return
     }
 
-    const candidateUrl = (url.value ?? '') + '/' + sessionUuid
+    const candidateUrl = sessionUrl
     try {
         const res = await fetch(candidateUrl, {
             method: 'PATCH',
@@ -333,23 +368,62 @@ async function sendLocalCandidates(candidates: RTCIceCandidate[]) {
         log(`bad status code ${res.status}`)
         scheduleRestart()
     } catch (err: unknown) {
+        if (currentConnectionId !== connectionId) return
+
         const message = err instanceof Error ? err.message : String(err)
         log(message)
         scheduleRestart()
     }
 }
 
+// remove the WHEP session on the server, so it doesn't stay open until it times out
+function deleteSession(targetSessionUrl: string) {
+    fetch(targetSessionUrl, { method: 'DELETE' })
+        .then((res) => {
+            if (!res.ok) log(`failed to delete WHEP session: bad status code ${res.status}`)
+        })
+        .catch((err: unknown) => log('failed to delete WHEP session', err))
+}
+
+// close the current connection and invalidate all pending async steps of it
 function terminate() {
-    log('terminating')
+    connectionId++
 
     if (pc !== null) {
+        log('terminating')
+        pc.onicecandidate = null
+        pc.oniceconnectionstatechange = null
+        pc.ontrack = null
         pc.close()
         pc = null
     }
+
+    if (sessionUrl !== null) {
+        deleteSession(sessionUrl)
+        sessionUrl = null
+    }
+
+    if (video.value) video.value.srcObject = null
+
+    eTag = null
+    queuedCandidates = []
+}
+
+// stop the stream completely, without scheduling a restart
+function stop() {
+    clearRestartTimeout()
+    terminate()
+}
+
+function clearRestartTimeout() {
+    if (restartTimeout === null) return
+
+    clearTimeout(restartTimeout)
+    restartTimeout = null
 }
 
 function scheduleRestart() {
-    if (restartTimeout !== null) return
+    if (restartTimeout !== null || isDestroyed) return
 
     terminate()
 
@@ -363,13 +437,13 @@ function scheduleRestart() {
     queuedCandidates = []
 }
 
-function onLoadedMetadata() {
+function onVideoDimensionsChange() {
     aspectRatio.value = updateAspectRatioFromVideo(video.value)
 }
 
 onBeforeUnmount(() => {
-    terminate()
-    if (restartTimeout) clearTimeout(restartTimeout)
+    isDestroyed = true
+    stop()
 })
 </script>
 
