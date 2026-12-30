@@ -6,7 +6,8 @@
             autoplay
             :style="webcamStyle"
             class="webcamImage"
-            @loadedmetadata="onLoadedMetadata" />
+            @loadedmetadata="onVideoDimensionsChange"
+            @resize="onVideoDimensionsChange" />
     </div>
 </template>
 
@@ -37,7 +38,7 @@ const webcamStyle = computed(() => ({
     ),
 }))
 
-function onLoadedMetadata() {
+function onVideoDimensionsChange() {
     aspectRatio.value = updateAspectRatioFromVideo(video.value)
 }
 </script>

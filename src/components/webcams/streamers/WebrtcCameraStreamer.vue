@@ -8,7 +8,8 @@
             autoplay
             muted
             playsinline
-            @loadedmetadata="onLoadedMetadata" />
+            @loadedmetadata="onVideoDimensionsChange"
+            @resize="onVideoDimensionsChange" />
         <!-- Crosshair slot -->
         <v-row v-if="status !== 'connected'">
             <v-col class="_webcam_webrtc_output text-center d-flex flex-column justify-center align-center">
@@ -254,7 +255,7 @@ function restartStream(delay = 500) {
     }, delay)
 }
 
-function onLoadedMetadata() {
+function onVideoDimensionsChange() {
     aspectRatio.value = updateAspectRatioFromVideo(stream.value)
 }
 
