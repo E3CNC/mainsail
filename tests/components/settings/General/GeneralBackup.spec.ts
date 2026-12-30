@@ -133,9 +133,8 @@ describe('GeneralBackup', () => {
             .find((b) => b.text() === 'Settings.GeneralTab.Backup' && b.element.closest('.v-dialog-stub'))!
             .trigger('click')
         await flushPromises()
-        expect(mocks.dispatch).toHaveBeenCalledWith(['socket/addLoading', 'backupMainsail'])
         expect(mocks.dispatch).toHaveBeenCalledWith(['gui/backupMoonrakerDB', ['general']])
-        expect(mocks.dispatch).toHaveBeenCalledWith(['socket/removeLoading', 'backupMainsail'])
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(['socket/addLoading', 'backupMainsail'])
         expect(dialogOf(wrapper).props('modelValue')).toBe(false)
         wrapper.unmount()
     })

@@ -27,10 +27,7 @@
                     </v-row>
                     <v-row>
                         <v-col class="text-center">
-                            <v-btn
-                                color="error"
-                                :loading="loadings.includes('restoreMainsail')"
-                                @click="restoreDbAction">
+                            <v-btn color="error" :loading="loading" @click="restoreDbAction">
                                 {{ $t('Settings.GeneralTab.Restore') }}
                             </v-btn>
                         </v-col>
@@ -59,6 +56,7 @@ const { proxy } = getCurrentInstance()!
 
 const uploadBackupFile = ref<HTMLInputElement | null>(null)
 const showDialog = ref(false)
+const loading = ref(false)
 const restoreableNamespaces = ref<{ value: string; label: string | TranslateResult }[]>([])
 const restoreCheckboxes = ref<string[]>([])
 const restoreObjects = ref<Record<string, unknown>>({})
@@ -117,12 +115,18 @@ function closeDialog() {
     showDialog.value = false
 }
 
-function restoreDbAction() {
-    store.dispatch('socket/addLoading', 'restoreDbAction')
+async function restoreDbAction() {
+    loading.value = true
 
-    store.dispatch('gui/restoreMoonrakerDB', {
-        dbCheckboxes: restoreCheckboxes.value,
-        restoreObjects: restoreObjects.value,
-    })
+    try {
+        await store.dispatch('gui/restoreMoonrakerDB', {
+            dbCheckboxes: restoreCheckboxes.value,
+            restoreObjects: restoreObjects.value,
+        })
+    } catch (e) {
+        // on success, the button keeps loading until the page is reloaded
+        loading.value = false
+        throw e
+    }
 }
 </script>

@@ -138,8 +138,8 @@ describe('GeneralReset', () => {
             .findAll('button')
             .find((b) => b.text().includes('Settings.GeneralTab.Reset'))!
             .trigger('click')
-        expect(mocks.dispatch).toHaveBeenCalledWith(['socket/addLoading', 'resetMainsail'])
         expect(mocks.dispatch).toHaveBeenCalledWith(['gui/resetMoonrakerDB', ['general']])
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(['socket/addLoading', 'resetMainsail'])
         wrapper.unmount()
     })
 })

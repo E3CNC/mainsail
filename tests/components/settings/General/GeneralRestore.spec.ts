@@ -173,7 +173,7 @@ describe('GeneralRestore', () => {
             .findAll('button')
             .find((b) => b.text() === 'Settings.GeneralTab.Restore' && b.element.closest('.v-dialog-stub'))!
             .trigger('click')
-        expect(mocks.dispatch).toHaveBeenCalledWith(['socket/addLoading', 'restoreDbAction'])
+        expect(mocks.dispatch).not.toHaveBeenCalledWith(['socket/addLoading', 'restoreDbAction'])
         expect(mocks.dispatch).toHaveBeenCalledWith([
             'gui/restoreMoonrakerDB',
             { dbCheckboxes: ['general'], restoreObjects: objects },

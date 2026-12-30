@@ -26,10 +26,7 @@
                     </v-row>
                     <v-row>
                         <v-col class="text-center">
-                            <v-btn
-                                color="error"
-                                :loading="loadings.includes('resetMainsail')"
-                                @click="resetMainsailAction">
+                            <v-btn color="error" :loading="loading" @click="resetMainsailAction">
                                 {{ $t('Settings.GeneralTab.Reset') }}
                             </v-btn>
                         </v-col>
@@ -52,9 +49,10 @@ import type { TranslateResult } from 'vue-i18n'
 
 const store = useStore()
 const { t } = useI18n()
-const { loadings, loadBackupableNamespaces, moonrakerComponents } = useSettingsDatabase()
+const { loadBackupableNamespaces, moonrakerComponents } = useSettingsDatabase()
 
 const showDialog = ref(false)
+const loading = ref(false)
 const resetableNamespaces = ref<{ value: string; label: string | TranslateResult }[]>([])
 const resetCheckboxes = ref<string[]>([])
 
@@ -66,9 +64,16 @@ function onSelectResetCheckboxes(selected: string[]) {
     resetCheckboxes.value = selected
 }
 
-function resetMainsailAction() {
-    store.dispatch('socket/addLoading', 'resetMainsail')
-    store.dispatch('gui/resetMoonrakerDB', resetCheckboxes.value)
+async function resetMainsailAction() {
+    loading.value = true
+
+    try {
+        await store.dispatch('gui/resetMoonrakerDB', resetCheckboxes.value)
+    } catch (e) {
+        // on success, the button keeps loading until the page is reloaded
+        loading.value = false
+        throw e
+    }
 }
 
 async function openDialog() {

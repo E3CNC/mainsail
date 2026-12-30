@@ -26,7 +26,7 @@
                     </v-row>
                     <v-row>
                         <v-col class="text-center">
-                            <v-btn color="error" :loading="loadings.includes('backupMainsail')" @click="backupMainsail">
+                            <v-btn color="error" :loading="loading" @click="backupMainsail">
                                 {{ $t('Settings.GeneralTab.Backup') }}
                             </v-btn>
                         </v-col>
@@ -50,6 +50,7 @@ const store = useStore()
 const { loadings, loadBackupableNamespaces } = useSettingsDatabase()
 
 const showDialog = ref(false)
+const loading = ref(false)
 const backupableNamespaces = ref<{ value: string; label: string | TranslateResult }[]>([])
 const backupCheckboxes = ref<string[]>([])
 
@@ -62,10 +63,14 @@ function onSelectBackupCheckboxes(selected: string[]) {
 }
 
 async function backupMainsail() {
-    await store.dispatch('socket/addLoading', 'backupMainsail')
-    await store.dispatch('gui/backupMoonrakerDB', backupCheckboxes.value)
-    await store.dispatch('socket/removeLoading', 'backupMainsail')
-    closeDialog()
+    loading.value = true
+
+    try {
+        await store.dispatch('gui/backupMoonrakerDB', backupCheckboxes.value)
+        closeDialog()
+    } finally {
+        loading.value = false
+    }
 }
 
 async function openDialog() {
